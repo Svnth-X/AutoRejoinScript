@@ -136,7 +136,9 @@ task.spawn(function()
                 end
                 return
             end
-        elseif waited > 0 and waited % 20 == 0 then
+        elseif waited > 0 and waited % 60 == 0 then
+            -- Moondiety can take well over 20s to appear under multi-instance
+            -- load; re-kicking too eagerly double-auths the loader every cycle
             kickLoader()
         end
         waited += 1
