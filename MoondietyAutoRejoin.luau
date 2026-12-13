@@ -1,0 +1,205 @@
+-- Moondiety + Auto-Rejoin + Auto-Config (combined)
+-- Run this file in Frost. It queues itself across teleports, loads Moondiety
+-- once, applies the embedded config, then rejoins the same server every 40 min.
+-- (Inner script stored below so the file can also be pasted/run from the editor.)
+local __INNER = [====[
+-- Moondiety + Auto-Rejoin + Auto-Config (combined)
+--   1) queues itself with queue_on_teleport, so it re-runs after every rejoin
+--   2) loads Moondiety once (skipped if already loaded - no stacking)
+--   3) writes the embedded config to Moondiety's per-universe config folder
+--      and applies it with :LoadConfig()
+--   4) re-applies the config if game objects finish registering afterwards
+--   5) teleports back to the same server every 40 minutes (warns 5 min before)
+--   6) Anti-AFK on Idled
+
+local CONFIG_NAME = "autorejoin_config"
+local REJOIN_EVERY = 40 * 60
+local WARN_BEFORE = 5 * 60
+local SELF_FILE = "MoondietyAutoRejoin.luau"
+local CONFIG_JSON = [==[{"CrosshairDotToggle":true,"AutoFarm":false,"ESPBoxToggle":true,"CharAntiAFK":true,"WalkspeedEnable_bind":"None","HighlightInnocent":true,"ClearMapFogToggle":true,"AdvAimbotKey":"None","CleanCoinVisuals":true,"SmartHopQualityScoring":true,"CrosshairSizeSlider":10,"AvoidMurdererDist":35,"CustomClockTimeSlider":14,"FakeLagToggle":false,"AntiStabRepelToggle":false,"AutoFlingSelectedToggle":false,"TPWALKToggle":false,"CrosshairThicknessSlider":2,"AutoThrowVisibleOnly":true,"ThrowKnifeBtn_bind":"None","SmartHopNoRoundTimeout":120,"DualWieldGunsToggle":false,"TrollHeadSit":false,"GunAimbot":false,"WallHopBtn_bind":"None","RadioMuteOthers":false,"AutoRejoinOnKick":false,"Gravity":196,"KillAll":false,"AdvFOVRadius":100,"HighlightHero_color":[255,215,0],"SilentAimJumpCheck":true,"CrosshairHideDefaultToggle":true,"LockCamera":false,"ESPRainbowChams":false,"KillAuraSlider":10,"SpeedGlitchPower":2,"TrollStare":false,"InvisToggle_bind":"None","AutoSafezoneBagFull":false,"HighlightInnocent_color":[45,255,100],"ESPBoxFillOpacity":50,"WallCheckToggle":false,"DrawNames":true,"AutoBuyEventTiers":false,"FallingToggle":false,"NoclipToggle":false,"__island_position":{"y":0,"x":0.5,"xo":0,"yo":14},"SmartHopMinHealthChecks":3,"HighlightSheriff":true,"FlyToggle":false,"VisualSnowflakes":false,"AdvSmoothness":1,"MurderAimbot":false,"AntiAFK":true,"SmartHopAvoidVisited":true,"SmartHopFrozenTimerTimeout":45,"setting_ambience_color_color":[168,85,247],"AdvAimbotFOV":false,"BulletDodgeToggle":false,"HighlightSheriff_color":[45,120,255],"CustomCrosshairToggle":false,"ClickTeleport_bind":"None","SheriffAimbot":false,"SendCrateWebhook":false,"SpinbotSpeedSlider":30,"DrawCoinESP":true,"WebhookPeriodicReports":false,"CrosshairGapSlider":4,"FakeDead":false,"BoostFPS":false,"InfectAttackRangeSlider":20,"AutoExposeSheriff":false,"AutoInfectSurvivorsToggle":false,"NotifyGunDropESP":true,"TimeOfDayPreset":"Night (Midnight 00:00)","ShaderSaturationSlider":35,"AutoShootVisOnly":false,"AntiTrapToggle":false,"AutoHopBotServer":false,"ESPTracerThickness":1,"TrollBackpack":false,"JumpPowerEnable":false,"HighlightMurder":true,"CustomEmoteInput":"","AdvAimbot":true,"FarmSpeedSlider":22,"CrosshairArmedOnlyToggle":false,"NotifyGunToggle":true,"AutoClaimFinalEventReward":false,"RadioLocalLoop":false,"SkinChangerToggle":false,"ESPChamsFill":45,"AutoClaimRewards":true,"FlySpeedSlider":50,"SilentFootstepsToggle":false,"VisualFogToggle":false,"AutoWallHopToggle":false,"AutoShootZombiesToggle":false,"SmartHopCooldown":60,"ESPOffscreenArrows":true,"AutoCraftRecipeToggle":false,"KnifeBehindWallsToggle":false,"Anim_AutoReapply":false,"__keybind_position":{"y":0.44999998807907107,"x":1,"xo":-238,"yo":-100},"BulletTracerDuration":1,"JumpPower":50,"AntiFling":true,"esp_device":true,"DrawDistance":false,"ShaderBloomSlider":65,"FakeLagWait":5,"VisualFogToggle_color":[190,200,220],"NoclipToggle_bind":"None","PreRoundSpawnSafety":true,"SpeedGlitchToggle":false,"FOVEnable":false,"AutoFarmV3":false,"SmartHopBlacklistMinutes":30,"ESPMaxDist":2500,"AutoVoteCountSlider":15,"WallGlitchBtn_bind":"None","TrollDistractSpin":false,"AvoidMurdererToggle":false,"Walkspeed":25,"AutoSalvageDuplicates":false,"FakeLagDelay":4,"FilterMurderer":true,"AutoExposeMurderer":false,"CrosshairSpinToggle":false,"AutoThrowMaxRange":150,"Disable3DRendering":false,"ClickTeleport":false,"HitboxSize":14,"AutoCompleteEventQuests":false,"FullBrightness":false,"EmoteAnimSpeed":10,"CharAntiFling":true,"ClickTPToggle":false,"ESPBoxFill":true,"AutoAvoidThreatFarm":false,"AutoOpenCrateDelay":2,"AutoThrowKnifeToggle":false,"PrioritizeClusters":true,"AutoOpenCrateToggle":false,"SendBagFullWebhook":false,"Flick180Btn_bind":"None","DrawWeapon":false,"BombJumpBtn_bind":"None","SpinbotToggle":false,"ESPChamsOutline":100,"AntiVoidToggle":false,"FilterHero":true,"BulletTracerToggle_color":[0,220,255],"DualWieldKnivesToggle":false,"InvisToggle":false,"SpectateMode":false,"FilterSheriff":true,"BunnyHopToggle":false,"SilentAimMaster":false,"AirWalkToggle":false,"ShaderContrastSlider":18,"StretchResolutionToggle":false,"AutoMapVoteToggle":true,"AutoGrabGunToggle":false,"FlingSheriffOnRoundStart":false,"TPWALKSlider":1,"hud_logo_toggle_size":40,"StretchResolutionScale":75,"RadioLocalVolume":50,"RadioAudioId":"","CloudFarmOptChar":false,"AutoResetBagFull":false,"AutoPrestigeLevel":100,"WalkspeedEnable":true,"XRay":false,"BulletTracerToggle":false,"ESPHealthBar":true,"FakeDead_bind":"None","AutoWinBagFull":true,"FilterInnocent":true,"SilentAimPrediction":true,"LockFOVToggle":true,"SendRoleWebhook":false,"ESPTextSize":13,"UndergroundFarm":true,"AutoClaimBattlePassTiers":false,"ESPArrowSize":32,"CloudFarmOptimization":false,"SurviveOnSafezoneToggle":false,"DrawTrapESP":false,"AutoFarmV2":true,"HighlightHero":true,"AutoVoteMapPriority":["House 2","Hospital 3","Office 3","Mansion 2","Hotel 2","Bank 2","Police Station","Factory","Bio Lab","Research Facility","Workplace","Mil Base"],"AutoKillToggle":false,"AutoPickGunFarm":false,"SmartHopMaxConsecutive":5,"AutoPrestigeConfirm":true,"InfiniteJumpToggle":false,"ShowAuraToggle":false,"AutoPrestigeToggle":false,"ShootOffset":0,"StuckKnifeSkin":false,"SmartServerHop":false,"KnifeThrowSpeedSlider":96,"InstaAutoGetGunToggle":false,"DrawDroppedGun":true,"WallBangShootToggle":false,"__ui_position":{"y":0.5,"x":0.5,"xo":0,"yo":0},"KnifeDodgeToggle":false,"esp_billboards":false,"WebhookLiveAlerts":true,"TrollOrbit":false,"DrawTracers":false,"SendRoundWebhook":false,"HitboxExpander":false,"esp_distance":true,"AutoSyncToysToggle":false,"CinematicShadersToggle":false,"RadioSearchQuery":"","ShootGunManual_bind":"None","BombJumpPower":62,"GravityEnable":false,"ESPHideDead":true,"ESPShowRoleTag":true,"AutoRejoinPopulated":false,"FOV":70,"AutoEmoteRoundEnd":false,"DiscordWebhookURL":"","AutoShootMur":false,"HighlightMurder_color":[255,45,45],"SilentAimFovSlider":280,"setting_ambience_color":false}]==]
+
+local G = getgenv()
+local gen = (G.__marc_gen or 0) + 1
+G.__marc_gen = gen
+local function alive()
+    return G.__marc_gen == gen
+end
+
+local function queueSelf()
+    if not queue_on_teleport then return end
+    local src = nil
+    if readfile then
+        local ok, r = pcall(readfile, SELF_FILE)
+        if ok and typeof(r) == "string" and #r > 100 then src = r end
+    end
+    if not src then src = G.__marc_source end
+    if src then pcall(queue_on_teleport, src) end
+end
+queueSelf()
+
+local Players = game:GetService("Players")
+local TeleportService = game:GetService("TeleportService")
+local VirtualUser = game:GetService("VirtualUser")
+local player = Players.LocalPlayer
+
+-- Anti-AFK (from Rejoining.luau)
+if G.__marc_afk_conn then
+    pcall(function() G.__marc_afk_conn:Disconnect() end)
+end
+G.__marc_afk_conn = player.Idled:Connect(function()
+    VirtualUser:CaptureController()
+    VirtualUser:ClickButton2(Vector2.new())
+end)
+
+-- Load Moondiety (once)
+local M = G.Moondiety
+if not M then
+    print("[Combined] Loading Moondiety...")
+    local ok, err = pcall(function()
+        loadstring(game:HttpGet("https://moondiety.com/loader"))()
+    end)
+    if not ok then
+        warn("[Combined] Moondiety loader failed: " .. tostring(err))
+    end
+    local deadline = os.clock() + 90
+    while not M and os.clock() < deadline and alive() do
+        M = G.Moondiety
+        if not M then task.wait(0.5) end
+    end
+end
+if not M then
+    warn("[Combined] Moondiety did not load within 90s. Rejoin loop still starting.")
+end
+
+local function objectCount()
+    local n = 0
+    for _ in pairs((M and M.Objects) or {}) do n += 1 end
+    return n
+end
+
+local function applyConfig(tag)
+    if not M then return false end
+    local folder = nil
+    local ok1, v1 = pcall(function() return M.GetConfigFolder() end)
+    if ok1 and typeof(v1) == "string" and v1 ~= "" then folder = v1 end
+    if not folder then
+        local ok2, v2 = pcall(function() return M:GetConfigFolder() end)
+        if ok2 and typeof(v2) == "string" and v2 ~= "" then folder = v2 end
+    end
+    if not folder then
+        warn("[Combined] GetConfigFolder failed")
+        return false
+    end
+    if makefolder then pcall(makefolder, folder) end
+    if writefile then
+        pcall(writefile, folder .. "/" .. CONFIG_NAME .. ".json", CONFIG_JSON)
+    end
+    local ok3, err3 = pcall(function() return M:LoadConfig(CONFIG_NAME) end)
+    if ok3 then
+        print("[Combined] Config applied (" .. tag .. "): " .. CONFIG_NAME)
+    else
+        warn("[Combined] LoadConfig failed (" .. tag .. "): " .. tostring(err3))
+    end
+    return ok3
+end
+
+if M then
+    local before = objectCount()
+    applyConfig("initial")
+    -- If the game-specific script registers its objects after the first apply,
+    -- LoadConfig again once the object count settles.
+    local lastCount, stable, waited = before, 0, 0
+    while waited < 45 and alive() do
+        task.wait(1)
+        waited += 1
+        local c = objectCount()
+        if c == lastCount then
+            stable += 1
+        else
+            stable = 0
+            lastCount = c
+        end
+        if stable >= 3 and waited >= 5 then break end
+    end
+    if alive() and objectCount() > before then
+        applyConfig("after-game-load")
+    end
+end
+
+local function notify(text)
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "RejoinNotice"
+    gui.ResetOnSpawn = false
+    gui.IgnoreGuiInset = true
+    gui.DisplayOrder = 999
+    gui.Parent = player:WaitForChild("PlayerGui")
+
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.new(0, 340, 0, 64)
+    frame.Position = UDim2.new(0.5, -170, 1, -100)
+    frame.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+    frame.BackgroundTransparency = 0.25
+    frame.BorderSizePixel = 0
+    frame.Parent = gui
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 10)
+    corner.Parent = frame
+
+    local icon = Instance.new("ImageLabel")
+    icon.Size = UDim2.new(0, 48, 0, 48)
+    icon.Position = UDim2.new(0, 8, 0.5, -24)
+    icon.BackgroundTransparency = 1
+    icon.Image = "rbxassetid://6035047409"
+    icon.Parent = frame
+
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, -64, 1, 0)
+    label.Position = UDim2.new(0, 64, 0, 0)
+    label.BackgroundTransparency = 1
+    label.Text = text
+    label.TextColor3 = Color3.fromRGB(255, 255, 255)
+    label.Font = Enum.Font.GothamMedium
+    label.TextSize = 18
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.TextWrapped = true
+    label.Parent = frame
+
+    task.delay(6, function()
+        if gui and gui.Parent then
+            gui:Destroy()
+        end
+    end)
+end
+
+local function rejoin()
+    queueSelf()
+    for attempt = 1, 3 do
+        local ok, err = pcall(function()
+            TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, player)
+        end)
+        if ok then return true end
+        warn("[Combined] Rejoin attempt " .. attempt .. " failed: " .. tostring(err))
+        task.wait(5)
+        if not alive() then return false end
+    end
+    notify("Auto-rejoin failed - will retry next cycle.")
+    return false
+end
+
+print("[Combined] Active: Moondiety + config loaded, rejoining every 40 minutes.")
+
+while alive() do
+    task.wait(REJOIN_EVERY - WARN_BEFORE)
+    if not alive() then break end
+    notify("Rejoining in 5 minutes.")
+    task.wait(WARN_BEFORE)
+    if not alive() then break end
+    rejoin()
+end
+
+]====]
+getgenv().__marc_source = __INNER
+local __fn, __err = loadstring(__INNER)
+if not __fn then error(__err, 0) end
+__fn()
