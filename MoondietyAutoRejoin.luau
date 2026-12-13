@@ -4,13 +4,14 @@
 -- (Inner script stored below so the file can also be pasted/run from the editor.)
 local __INNER = [====[
 -- Moondiety + Auto-Rejoin + Auto-Config (combined)
---   1) queues itself with queue_on_teleport, so it re-runs after every rejoin
+--   1) queues itself with queue_on_teleport (queue cleared first, so exactly
+--      one entry), so it re-runs after every rejoin
 --   2) loads Moondiety once (skipped if already loaded - no stacking)
---   3) writes the embedded config to Moondiety's per-universe config folder
---      and applies it with :LoadConfig()
---   4) re-applies the config if game objects finish registering afterwards
---   5) teleports back to the same server every 40 minutes (warns 5 min before)
---   6) Anti-AFK on Idled
+--   3) a watcher applies the embedded config as soon as Moondiety appears,
+--      however long auth/teleport loading takes, and re-applies it if game
+--      objects finish registering afterwards
+--   4) teleports back to the same server every 40 minutes (warns 5 min before)
+--   5) Anti-AFK on Idled
 
 local CONFIG_NAME = "autorejoin_config"
 local REJOIN_EVERY = 40 * 60
@@ -33,7 +34,13 @@ local function queueSelf()
         if ok and typeof(r) == "string" and #r > 100 then src = r end
     end
     if not src then src = G.__marc_source end
-    if src then pcall(queue_on_teleport, src) end
+    if src then
+        -- exactly one queued entry: without this, duplicates accumulate on
+        -- every run/rejoin and executions supersede each other after teleport
+        local ctq = clearteleportqueue or clear_teleport_queue
+        if ctq then pcall(ctq) end
+        pcall(queue_on_teleport, src)
+    end
 end
 queueSelf()
 
@@ -51,24 +58,17 @@ G.__marc_afk_conn = player.Idled:Connect(function()
     VirtualUser:ClickButton2(Vector2.new())
 end)
 
--- Load Moondiety (once)
 local M = G.Moondiety
-if not M then
-    print("[Combined] Loading Moondiety...")
-    local ok, err = pcall(function()
+
+local function kickLoader()
+    pcall(function()
         loadstring(game:HttpGet("https://moondiety.com/loader"))()
     end)
-    if not ok then
-        warn("[Combined] Moondiety loader failed: " .. tostring(err))
-    end
-    local deadline = os.clock() + 90
-    while not M and os.clock() < deadline and alive() do
-        M = G.Moondiety
-        if not M then task.wait(0.5) end
-    end
 end
+
 if not M then
-    warn("[Combined] Moondiety did not load within 90s. Rejoin loop still starting.")
+    print("[Combined] Loading Moondiety...")
+    task.spawn(kickLoader)
 end
 
 local function objectCount()
@@ -103,28 +103,46 @@ local function applyConfig(tag)
     return ok3
 end
 
-if M then
-    local before = objectCount()
-    applyConfig("initial")
-    -- If the game-specific script registers its objects after the first apply,
-    -- LoadConfig again once the object count settles.
-    local lastCount, stable, waited = before, 0, 0
-    while waited < 45 and alive() do
-        task.wait(1)
-        waited += 1
-        local c = objectCount()
-        if c == lastCount then
-            stable += 1
-        else
-            stable = 0
-            lastCount = c
+-- Config watcher: waits as long as it takes for Moondiety to appear (auth and
+-- teleport loading can run past any fixed deadline; a previous kick may also
+-- be eaten by the teleport itself, hence the periodic re-kick), applies the
+-- config exactly once per Moondiety instance, then re-applies if game
+-- objects register afterwards.
+task.spawn(function()
+    local waited = 0
+    while alive() do
+        local m = G.Moondiety
+        if m then
+            if G.__marc_applied_for == m then return end
+            M = m
+            if applyConfig("watcher") then
+                G.__marc_applied_for = m
+                local before = objectCount()
+                local lastCount, stable, t = before, 0, 0
+                while t < 45 do
+                    task.wait(1)
+                    t += 1
+                    local c = objectCount()
+                    if c == lastCount then
+                        stable += 1
+                    else
+                        stable = 0
+                        lastCount = c
+                    end
+                    if stable >= 3 and t >= 5 then break end
+                end
+                if objectCount() > before then
+                    applyConfig("after-game-load")
+                end
+                return
+            end
+        elseif waited > 0 and waited % 20 == 0 then
+            kickLoader()
         end
-        if stable >= 3 and waited >= 5 then break end
+        waited += 1
+        task.wait(1)
     end
-    if alive() and objectCount() > before then
-        applyConfig("after-game-load")
-    end
-end
+end)
 
 local function notify(text)
     local gui = Instance.new("ScreenGui")
@@ -187,10 +205,15 @@ local function rejoin()
     return false
 end
 
-print("[Combined] Active: Moondiety + config loaded, rejoining every 40 minutes.")
+local configState = (M and G.__marc_applied_for == M) and "config applied" or "waiting to apply config when Moondiety loads"
+print("[Combined] Active: rejoin every 40 minutes, " .. configState .. ".")
 
+-- Stagger first rejoin per account (0-179s) so multi-instance setups do not
+-- teleport + re-authenticate all clients at the same moment.
+local firstCycleOffset = (player.UserId % 180) or 0
 while alive() do
-    task.wait(REJOIN_EVERY - WARN_BEFORE)
+    task.wait(REJOIN_EVERY - WARN_BEFORE + firstCycleOffset)
+    firstCycleOffset = 0
     if not alive() then break end
     notify("Rejoining in 5 minutes.")
     task.wait(WARN_BEFORE)
