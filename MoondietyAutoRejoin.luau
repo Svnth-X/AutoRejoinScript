@@ -10,8 +10,12 @@ local __INNER = [====[
 --   3) a watcher applies the embedded config as soon as Moondiety appears,
 --      however long auth/teleport loading takes, and re-applies it if game
 --      objects finish registering afterwards
---   4) teleports back to the same server every 40 minutes (warns 5 min before)
---   5) Anti-AFK on Idled
+--   4) before each teleport: purges Moondiety (Unload disconnects its tracked
+--      connections and frees its Lua heap, drawings are cleared, orphaned UI
+--      instances stranded in nil are destroyed, and the table reference is
+--      dropped so the old VM state can finally be collected)
+--   5) teleports back to the same server every 40 minutes (warns 5 min before)
+--   6) Anti-AFK on Idled
 
 local CONFIG_NAME = "autorejoin_config"
 local REJOIN_EVERY = 40 * 60
@@ -58,93 +62,133 @@ G.__marc_afk_conn = player.Idled:Connect(function()
     VirtualUser:ClickButton2(Vector2.new())
 end)
 
-local M = G.Moondiety
+-- Moondiety load + config apply. M is scoped inside this function (and the
+-- watcher closure) so the long-lived rejoin loop below does not keep the
+-- Moondiety table - and everything it references - alive forever.
+local function startMoondiety()
+    local M = G.Moondiety
+    local function kickLoader()
+        pcall(function()
+            loadstring(game:HttpGet("https://moondiety.com/loader"))()
+        end)
+    end
+    if not M or M.Unloading then
+        print("[Combined] Loading Moondiety...")
+        task.spawn(kickLoader)
+    end
 
-local function kickLoader()
-    pcall(function()
-        loadstring(game:HttpGet("https://moondiety.com/loader"))()
+    local function objectCount()
+        local n = 0
+        for _ in pairs((M and M.Objects) or {}) do n += 1 end
+        return n
+    end
+
+    local function applyConfig(tag)
+        if not M then return false end
+        local folder = nil
+        local ok1, v1 = pcall(function() return M.GetConfigFolder() end)
+        if ok1 and typeof(v1) == "string" and v1 ~= "" then folder = v1 end
+        if not folder then
+            local ok2, v2 = pcall(function() return M:GetConfigFolder() end)
+            if ok2 and typeof(v2) == "string" and v2 ~= "" then folder = v2 end
+        end
+        if not folder then
+            warn("[Combined] GetConfigFolder failed")
+            return false
+        end
+        if makefolder then pcall(makefolder, folder) end
+        if writefile then
+            pcall(writefile, folder .. "/" .. CONFIG_NAME .. ".json", CONFIG_JSON)
+        end
+        local ok3, err3 = pcall(function() return M:LoadConfig(CONFIG_NAME) end)
+        if ok3 then
+            print("[Combined] Config applied (" .. tag .. "): " .. CONFIG_NAME)
+        else
+            warn("[Combined] LoadConfig failed (" .. tag .. "): " .. tostring(err3))
+        end
+        return ok3
+    end
+
+    -- Config watcher: waits as long as it takes for a live Moondiety to
+    -- appear (auth and teleport loading can run past any fixed deadline; a
+    -- previous kick may also be eaten by the teleport itself, hence the
+    -- periodic re-kick), applies the config exactly once per Moondiety
+    -- instance, then re-applies if game objects register afterwards.
+    task.spawn(function()
+        local waited = 0
+        while alive() do
+            local m = G.Moondiety
+            if m and not m.Unloading then
+                if G.__marc_applied_for == m then return end
+                M = m
+                if applyConfig("watcher") then
+                    G.__marc_applied_for = m
+                    local before = objectCount()
+                    local lastCount, stable, t = before, 0, 0
+                    while t < 45 do
+                        task.wait(1)
+                        t += 1
+                        local c = objectCount()
+                        if c == lastCount then
+                            stable += 1
+                        else
+                            stable = 0
+                            lastCount = c
+                        end
+                        if stable >= 3 and t >= 5 then break end
+                    end
+                    if objectCount() > before then
+                        applyConfig("after-game-load")
+                    end
+                    return
+                end
+            elseif waited > 0 and waited % 60 == 0 then
+                -- Moondiety can take well over 20s to appear under
+                -- multi-instance load; re-kicking too eagerly double-auths
+                kickLoader()
+            end
+            waited += 1
+            task.wait(1)
+        end
     end)
 end
+startMoondiety()
 
-if not M then
-    print("[Combined] Loading Moondiety...")
-    task.spawn(kickLoader)
-end
+local UI_CLASSES = {
+    ScreenGui = true, Frame = true, TextLabel = true, TextButton = true,
+    ImageLabel = true, ImageButton = true, UICorner = true, UIStroke = true,
+    UIPadding = true, UIScale = true, CanvasGroup = true, ScrollingFrame = true,
+    UIListLayout = true, UIGridLayout = true, UIGradient = true,
+    UIAspectRatioConstraint = true, UISizeConstraint = true, TextBox = true,
+}
 
-local function objectCount()
-    local n = 0
-    for _ in pairs((M and M.Objects) or {}) do n += 1 end
-    return n
-end
-
-local function applyConfig(tag)
-    if not M then return false end
-    local folder = nil
-    local ok1, v1 = pcall(function() return M.GetConfigFolder() end)
-    if ok1 and typeof(v1) == "string" and v1 ~= "" then folder = v1 end
-    if not folder then
-        local ok2, v2 = pcall(function() return M:GetConfigFolder() end)
-        if ok2 and typeof(v2) == "string" and v2 ~= "" then folder = v2 end
+-- Free what can be freed before teleporting. Unload alone is not enough: it
+-- disconnects tracked connections and frees Lua heap, but strands its UI
+-- instances in nil and leaves every Drawing object behind. Destroying the
+-- orphaned UI and dropping the Moondiety reference lets the rest be collected.
+local function purgeBeforeTeleport()
+    local m = G.Moondiety
+    if m and not m.Unloading then
+        pcall(function() return m:Unload() end)
     end
-    if not folder then
-        warn("[Combined] GetConfigFolder failed")
-        return false
-    end
-    if makefolder then pcall(makefolder, folder) end
-    if writefile then
-        pcall(writefile, folder .. "/" .. CONFIG_NAME .. ".json", CONFIG_JSON)
-    end
-    local ok3, err3 = pcall(function() return M:LoadConfig(CONFIG_NAME) end)
-    if ok3 then
-        print("[Combined] Config applied (" .. tag .. "): " .. CONFIG_NAME)
-    else
-        warn("[Combined] LoadConfig failed (" .. tag .. "): " .. tostring(err3))
-    end
-    return ok3
-end
-
--- Config watcher: waits as long as it takes for Moondiety to appear (auth and
--- teleport loading can run past any fixed deadline; a previous kick may also
--- be eaten by the teleport itself, hence the periodic re-kick), applies the
--- config exactly once per Moondiety instance, then re-applies if game
--- objects register afterwards.
-task.spawn(function()
-    local waited = 0
-    while alive() do
-        local m = G.Moondiety
-        if m then
-            if G.__marc_applied_for == m then return end
-            M = m
-            if applyConfig("watcher") then
-                G.__marc_applied_for = m
-                local before = objectCount()
-                local lastCount, stable, t = before, 0, 0
-                while t < 45 do
-                    task.wait(1)
-                    t += 1
-                    local c = objectCount()
-                    if c == lastCount then
-                        stable += 1
-                    else
-                        stable = 0
-                        lastCount = c
-                    end
-                    if stable >= 3 and t >= 5 then break end
+    local cd = cleardrawcache or clear_draw_cache
+    if cd then pcall(cd) end
+    if getnilinstances then
+        local ok, nils = pcall(getnilinstances)
+        if ok and typeof(nils) == "table" then
+            for _, inst in ipairs(nils) do
+                local okp, par = pcall(function() return inst.Parent end)
+                local okc, cn = pcall(function() return inst.ClassName end)
+                if okp and okc and par == nil and UI_CLASSES[cn] then
+                    pcall(function() inst:Destroy() end)
                 end
-                if objectCount() > before then
-                    applyConfig("after-game-load")
-                end
-                return
             end
-        elseif waited > 0 and waited % 60 == 0 then
-            -- Moondiety can take well over 20s to appear under multi-instance
-            -- load; re-kicking too eagerly double-auths the loader every cycle
-            kickLoader()
         end
-        waited += 1
-        task.wait(1)
     end
-end)
+    G.Moondiety = nil
+    G.__marc_applied_for = nil
+    print("[Combined] Purged Moondiety state before rejoin (" .. tostring(gcinfo()) .. " KB heap).")
+end
 
 local function notify(text)
     local gui = Instance.new("ScreenGui")
@@ -194,6 +238,7 @@ end
 
 local function rejoin()
     queueSelf()
+    purgeBeforeTeleport()
     for attempt = 1, 3 do
         local ok, err = pcall(function()
             TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, player)
@@ -206,8 +251,10 @@ local function rejoin()
     notify("Auto-rejoin failed - will retry next cycle.")
     return false
 end
+G.__marc_rejoin_now = rejoin
 
-local configState = (M and G.__marc_applied_for == M) and "config applied" or "waiting to apply config when Moondiety loads"
+local _curM = G.Moondiety
+local configState = (_curM and not _curM.Unloading and G.__marc_applied_for == _curM) and "config applied" or "waiting to apply config when Moondiety loads"
 print("[Combined] Active: rejoin every 40 minutes, " .. configState .. ".")
 
 -- Stagger first rejoin per account (0-179s) so multi-instance setups do not
