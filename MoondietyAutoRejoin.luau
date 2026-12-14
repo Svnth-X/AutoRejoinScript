@@ -72,9 +72,120 @@ local function startMoondiety()
             loadstring(game:HttpGet("https://moondiety.com/loader"))()
         end)
     end
+    -- Cross-instance auth stagger. Instances cannot enumerate each other's
+    -- processes from Luau, but they share this executor's workspace folder,
+    -- so presence/auth claims are coordinated through slot files there:
+    -- each instance heartbeat-writes slot_<UserId>.txt, and before kicking
+    -- the loader it waits until no other live instance claimed auth in the
+    -- last AUTH_GAP seconds. Without shared-workspace IPC (separate executor
+    -- installs), falls back to a deterministic per-account delay.
+    local SLOT_DIR = "MoondietyAutoRejoin"
+    local AUTH_GAP = 60
+    local myId = tostring(player.UserId)
+    local myAuth = 0
+    local function writeSlot()
+        if not writefile then return end
+        pcall(writefile, SLOT_DIR .. "/slot_" .. myId .. ".txt", "auth=" .. myAuth .. "\nbeat=" .. os.time())
+    end
+    local function readSlots()
+        local res = {}
+        if not listfiles then return res end
+        local ok, files = pcall(listfiles, SLOT_DIR)
+        if not ok or typeof(files) ~= "table" then return res end
+        for _, f in ipairs(files) do
+            local id = tostring(f):match("slot_(%d+)")
+            if id and id ~= myId and readfile then
+                local ok2, txt = pcall(readfile, f)
+                if ok2 and typeof(txt) == "string" then
+                    table.insert(res, {
+                        id = id,
+                        auth = tonumber(txt:match("auth=(%d+)")) or 0,
+                        beat = tonumber(txt:match("beat=(%d+)")) or 0,
+                    })
+                end
+            end
+        end
+        return res
+    end
+    local function staggerAuth()
+        if not (writefile and readfile and listfiles) then
+            local d = player.UserId % 300
+            if d > 0 then
+                print("[Combined] Staggering start by " .. d .. "s (per-account delay).")
+                task.wait(d)
+            end
+            return
+        end
+        if makefolder then pcall(makefolder, SLOT_DIR) end
+        local waitedTotal = 0
+        local collisions = 0
+        while alive() do
+            local now = os.time()
+            local conflictUntil = 0
+            for _, s in ipairs(readSlots()) do
+                if (now - s.beat) < 180 and s.auth > 0 and (now - s.auth) < AUTH_GAP then
+                    conflictUntil = math.max(conflictUntil, s.auth + AUTH_GAP)
+                end
+            end
+            if conflictUntil == 0 then
+                myAuth = now
+                writeSlot()
+                task.wait(2)
+                if not alive() then return end
+                local lost = false
+                local now2 = os.time()
+                for _, s in ipairs(readSlots()) do
+                    if (now2 - s.beat) < 180 and s.auth > 0 then
+                        if s.auth == myAuth and s.id < myId then lost = true end
+                        if s.auth < myAuth and (myAuth - s.auth) <= 3 then lost = true end
+                    end
+                end
+                if not lost then
+                    print("[Combined] Auth slot clear, loading Moondiety...")
+                    return
+                end
+                myAuth = 0
+                writeSlot()
+                -- simultaneous execution penalty: collided claims wait extra
+                collisions += 1
+                local penalty = collisions * 15
+                print("[Combined] Punished for simultaneous execution: +" .. penalty .. "s stagger penalty.")
+                task.wait(penalty)
+            end
+            local waitSec = (conflictUntil > 0 and (conflictUntil - os.time())) or 5
+            if waitSec <= 0 then waitSec = 5 end
+            print("[Combined] Other instance authenticating - waiting " .. waitSec .. "s to stagger auth...")
+            task.wait(math.min(waitSec, 10))
+            waitedTotal += math.min(waitSec, 10)
+            if waitedTotal > 900 then
+                warn("[Combined] Auth stagger timed out, proceeding anyway.")
+                myAuth = os.time()
+                writeSlot()
+                return
+            end
+        end
+    end
+    local authBusy = false
+    local function kickStaggered()
+        if authBusy then return end
+        authBusy = true
+        task.spawn(function()
+            local ok = pcall(staggerAuth)
+            authBusy = false
+            if ok and alive() then kickLoader() end
+        end)
+    end
+    -- presence heartbeat for other instances' stagger checks
+    task.spawn(function()
+        while alive() do
+            writeSlot()
+            task.wait(30)
+        end
+    end)
+
     if not M or M.Unloading then
-        print("[Combined] Loading Moondiety...")
-        task.spawn(kickLoader)
+        print("[Combined] Loading Moondiety (staggered)...")
+        kickStaggered()
     end
 
     local function objectCount()
@@ -145,7 +256,7 @@ local function startMoondiety()
             elseif waited > 0 and waited % 60 == 0 then
                 -- Moondiety can take well over 20s to appear under
                 -- multi-instance load; re-kicking too eagerly double-auths
-                kickLoader()
+                kickStaggered()
             end
             waited += 1
             task.wait(1)
@@ -257,9 +368,9 @@ local _curM = G.Moondiety
 local configState = (_curM and not _curM.Unloading and G.__marc_applied_for == _curM) and "config applied" or "waiting to apply config when Moondiety loads"
 print("[Combined] Active: rejoin every 40 minutes, " .. configState .. ".")
 
--- Stagger first rejoin per account (0-179s) so multi-instance setups do not
+-- Stagger first rejoin per account (0-299s) so multi-instance setups do not
 -- teleport + re-authenticate all clients at the same moment.
-local firstCycleOffset = (player.UserId % 180) or 0
+local firstCycleOffset = (player.UserId % 300) or 0
 while alive() do
     task.wait(REJOIN_EVERY - WARN_BEFORE + firstCycleOffset)
     firstCycleOffset = 0
